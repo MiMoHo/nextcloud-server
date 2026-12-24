@@ -13,6 +13,7 @@ use DateTimeImmutable;
 use DateTimeZone;
 use OCA\DAV\CalDAV\CalDavBackend;
 use OCA\DAV\CalDAV\EventReader;
+use OCA\DAV\CalDAV\TimezoneService;
 use OCA\DAV\Connector\Sabre\Principal;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\IConfig;
@@ -71,6 +72,7 @@ class ReminderService {
 		private IConfig $config,
 		private LoggerInterface $logger,
 		private Principal $principalConnector,
+		private TimezoneService $timezoneService,
 	) {
 	}
 
@@ -891,8 +893,7 @@ class ReminderService {
 		$calendarInfo = $this->caldavBackend->getCalendarById($calendarid);
 		$tzProp = '{urn:ietf:params:xml:ns:caldav}calendar-timezone';
 		if (empty($calendarInfo[$tzProp])) {
-			// Defaulting to UTC
-			return new DateTimeZone('UTC');
+			return $this->getOwnerTimeZone($calendarInfo['principaluri'] ?? '');
 		}
 		// This property contains a VCALENDAR with a single VTIMEZONE
 		/** @var string $timezoneProp */
@@ -902,5 +903,16 @@ class ReminderService {
 		/** @var VObject\Component\VTimeZone $vtimezone */
 		$vtimezone = $vtimezoneObj->VTIMEZONE;
 		return $vtimezone->getTimeZone();
+	}
+
+	private function getOwnerTimeZone(string $principalUri): DateTimeZone {
+		$owner = $this->getUserFromPrincipalURI($principalUri);
+		$timeZone = ($owner === null ? null : $this->timezoneService->getUserTimezone($owner->getUID()))
+			?? $this->timezoneService->getDefaultTimezone();
+		try {
+			return new DateTimeZone($timeZone ?: 'UTC');
+		} catch (\Exception) {
+			return new DateTimeZone('UTC');
+		}
 	}
 }

@@ -12,9 +12,11 @@ namespace OCA\DAV\Listener;
 use OCA\DAV\CalDAV\CalDavBackend;
 use OCA\DAV\CalDAV\Reminder\Backend as ReminderBackend;
 use OCA\DAV\CalDAV\Reminder\ReminderService;
+use OCA\DAV\CalDAV\Trashbin\Plugin as TrashbinPlugin;
 use OCA\DAV\Events\CalendarDeletedEvent;
 use OCA\DAV\Events\CalendarMovedToTrashEvent;
 use OCA\DAV\Events\CalendarRestoredEvent;
+use OCA\DAV\Events\CalendarUpdatedEvent;
 use OCP\Calendar\Events\CalendarObjectCreatedEvent;
 use OCP\Calendar\Events\CalendarObjectDeletedEvent;
 use OCP\Calendar\Events\CalendarObjectMovedToTrashEvent;
@@ -22,12 +24,14 @@ use OCP\Calendar\Events\CalendarObjectRestoredEvent;
 use OCP\Calendar\Events\CalendarObjectUpdatedEvent;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
+use OCP\User\Events\UserConfigChangedEvent;
 use Psr\Log\LoggerInterface;
 use Throwable;
 use function sprintf;
 
-/** @template-implements IEventListener<CalendarMovedToTrashEvent|CalendarDeletedEvent|CalendarRestoredEvent|CalendarObjectCreatedEvent|CalendarObjectUpdatedEvent|CalendarObjectMovedToTrashEvent|CalendarObjectRestoredEvent|CalendarObjectDeletedEvent> */
+/** @template-implements IEventListener<CalendarMovedToTrashEvent|CalendarDeletedEvent|CalendarRestoredEvent|CalendarUpdatedEvent|UserConfigChangedEvent|CalendarObjectCreatedEvent|CalendarObjectUpdatedEvent|CalendarObjectMovedToTrashEvent|CalendarObjectRestoredEvent|CalendarObjectDeletedEvent> */
 class CalendarObjectReminderUpdaterListener implements IEventListener {
+	private const string PROPERTY_CALENDAR_TIMEZONE = '{urn:ietf:params:xml:ns:caldav}calendar-timezone';
 
 	public function __construct(
 		private ReminderBackend $reminderBackend,
@@ -71,15 +75,7 @@ class CalendarObjectReminderUpdaterListener implements IEventListener {
 			}
 		} elseif ($event instanceof CalendarRestoredEvent) {
 			try {
-				$objects = $this->calDavBackend->getCalendarObjects($event->getCalendarId());
-				$this->logger->debug(sprintf('Restoring calendar reminder objects for %d items', count($objects)));
-				foreach ($objects as $object) {
-					$fullObject = $this->calDavBackend->getCalendarObject(
-						$event->getCalendarId(),
-						$object['uri']
-					);
-					$this->reminderService->onCalendarObjectCreate($fullObject);
-				}
+				$this->recalculateReminders($event->getCalendarId());
 
 				$this->logger->debug(
 					sprintf('Reminders of calendar %d restored', $event->getCalendarId())
@@ -87,6 +83,30 @@ class CalendarObjectReminderUpdaterListener implements IEventListener {
 			} catch (Throwable $e) {
 				// Any error with reminders shouldn't abort the calendar deletion, so we just log it
 				$this->logger->error('Error restoring reminders of a calendar: ' . $e->getMessage(), [
+					'exception' => $e,
+				]);
+			}
+		} elseif ($event instanceof CalendarUpdatedEvent) {
+			if (!array_key_exists(self::PROPERTY_CALENDAR_TIMEZONE, $event->getMutations())) {
+				return;
+			}
+			try {
+				$this->recalculateReminders($event->getCalendarId());
+			} catch (Throwable $e) {
+				// Any error with reminders shouldn't abort the calendar update, so we just log it
+				$this->logger->error('Error recalculating reminders of a calendar: ' . $e->getMessage(), [
+					'exception' => $e,
+				]);
+			}
+		} elseif ($event instanceof UserConfigChangedEvent) {
+			if ($event->getAppId() !== 'core' || $event->getKey() !== 'timezone') {
+				return;
+			}
+			try {
+				$this->recalculateRemindersInUserTimeZone($event->getUserId());
+			} catch (Throwable $e) {
+				// Any error with reminders shouldn't abort the config change, so we just log it
+				$this->logger->error('Error recalculating reminders of a user: ' . $e->getMessage(), [
 					'exception' => $e,
 				]);
 			}
@@ -165,6 +185,24 @@ class CalendarObjectReminderUpdaterListener implements IEventListener {
 					'exception' => $e,
 				]);
 			}
+		}
+	}
+
+	/** Only calendars without a time zone of their own use the one of their owner. */
+	private function recalculateRemindersInUserTimeZone(string $userId): void {
+		foreach ($this->calDavBackend->getUsersOwnCalendars('principals/users/' . $userId) as $calendar) {
+			if (empty($calendar[self::PROPERTY_CALENDAR_TIMEZONE]) && empty($calendar[TrashbinPlugin::PROPERTY_DELETED_AT])) {
+				$this->recalculateReminders((int)$calendar['id']);
+			}
+		}
+	}
+
+	private function recalculateReminders(int $calendarId): void {
+		$objects = $this->calDavBackend->getCalendarObjects($calendarId);
+		$this->logger->debug(sprintf('Recalculating calendar reminder objects for %d items', count($objects)));
+		foreach ($objects as $object) {
+			$fullObject = $this->calDavBackend->getCalendarObject($calendarId, $object['uri']);
+			$this->reminderService->onCalendarObjectEdit($fullObject);
 		}
 	}
 }

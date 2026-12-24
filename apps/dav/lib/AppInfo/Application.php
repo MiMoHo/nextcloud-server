@@ -163,6 +163,7 @@ class Application extends App implements IBootstrap {
 		$context->registerEventListener(CalendarMovedToTrashEvent::class, ActivityUpdaterListener::class);
 		$context->registerEventListener(CalendarMovedToTrashEvent::class, CalendarObjectReminderUpdaterListener::class);
 		$context->registerEventListener(CalendarUpdatedEvent::class, ActivityUpdaterListener::class);
+		$context->registerEventListener(CalendarUpdatedEvent::class, CalendarObjectReminderUpdaterListener::class);
 		$context->registerEventListener(CalendarRestoredEvent::class, ActivityUpdaterListener::class);
 		$context->registerEventListener(CalendarRestoredEvent::class, CalendarObjectReminderUpdaterListener::class);
 		$context->registerEventListener(CalendarObjectCreatedEvent::class, ActivityUpdaterListener::class);
@@ -218,6 +219,7 @@ class Application extends App implements IBootstrap {
 		$context->registerEventListener(UserChangedEvent::class, UserEventsListener::class);
 		$context->registerEventListener(UserUpdatedEvent::class, UserEventsListener::class);
 		$context->registerEventListener(UserConfigChangedEvent::class, UserEventsListener::class);
+		$context->registerEventListener(UserConfigChangedEvent::class, CalendarObjectReminderUpdaterListener::class);
 		$context->registerEventListener(GroupDeletedEvent::class, UserEventsListener::class);
 
 		$context->registerEventListener(SabrePluginAuthInitEvent::class, SabrePluginAuthInitListener::class);

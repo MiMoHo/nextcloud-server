@@ -16,6 +16,7 @@ use OCA\DAV\CalDAV\Reminder\Backend;
 use OCA\DAV\CalDAV\Reminder\INotificationProvider;
 use OCA\DAV\CalDAV\Reminder\NotificationProviderManager;
 use OCA\DAV\CalDAV\Reminder\ReminderService;
+use OCA\DAV\CalDAV\TimezoneService;
 use OCA\DAV\Connector\Sabre\Principal;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\IConfig;
@@ -37,6 +38,7 @@ class ReminderServiceTest extends TestCase {
 	private IConfig&MockObject $config;
 	private LoggerInterface&MockObject $logger;
 	private Principal&MockObject $principalConnector;
+	private TimezoneService&MockObject $timezoneService;
 	private ReminderService $reminderService;
 
 	public const CALENDAR_DATA = <<<EOD
@@ -249,6 +251,7 @@ ICS;
 		$this->config = $this->createMock(IConfig::class);
 		$this->logger = $this->createMock(LoggerInterface::class);
 		$this->principalConnector = $this->createMock(Principal::class);
+		$this->timezoneService = $this->createMock(TimezoneService::class);
 
 		$this->caldavBackend->method('getShares')->willReturn([]);
 
@@ -262,6 +265,7 @@ ICS;
 			$this->config,
 			$this->logger,
 			$this->principalConnector,
+			$this->timezoneService,
 		);
 	}
 
@@ -739,6 +743,61 @@ ICS;
 		$this->reminderService->processReminders();
 	}
 
+	public static function provideOwnerTimeZones(): array {
+		return [
+			'all-day event' => ['DTSTART;VALUE=DATE:20230204', 'Europe/Berlin', 'UTC', '2023-02-03T22:00:00Z'],
+			'floating event' => ['DTSTART:20230204T090000', 'Europe/Berlin', 'UTC', '2023-02-04T07:00:00Z'],
+			'custom event timezone' => ['DTSTART;TZID=Customized Time Zone:20230204T090000', 'Europe/Berlin', 'UTC', '2023-02-04T07:00:00Z'],
+			'UTC event' => ['DTSTART:20230204T090000Z', 'Europe/Berlin', 'UTC', '2023-02-04T08:00:00Z'],
+			'event with timezone' => ['DTSTART;TZID=Europe/Vienna:20230204T090000', 'Pacific/Pago_Pago', 'UTC', '2023-02-04T07:00:00Z'],
+			'owner without timezone' => ['DTSTART;VALUE=DATE:20230204', null, 'Europe/Berlin', '2023-02-03T22:00:00Z'],
+			'invalid owner timezone' => ['DTSTART;VALUE=DATE:20230204', 'Mars/Olympus_Mons', 'Europe/Berlin', '2023-02-03T23:00:00Z'],
+		];
+	}
+
+	#[DataProvider('provideOwnerTimeZones')]
+	public function testOnCalendarObjectCreateWithoutCalendarTimezoneUsesOwnerTimezone(
+		string $eventStart,
+		?string $ownerTimeZone,
+		string $defaultTimeZone,
+		string $expectedTime,
+	): void {
+		$this->caldavBackend->method('getCalendarById')->willReturn([
+			'principaluri' => 'principals/users/alice',
+			'{urn:ietf:params:xml:ns:caldav}calendar-timezone' => null,
+		]);
+		$owner = $this->createMock(IUser::class);
+		$owner->method('getUID')->willReturn('alice');
+		$this->userManager->method('get')->with('alice')->willReturn($owner);
+		$this->timezoneService->method('getUserTimezone')->with('alice')->willReturn($ownerTimeZone);
+		$this->timezoneService->method('getDefaultTimezone')->willReturn($defaultTimeZone);
+		$this->timeFactory->method('getDateTime')->willReturn(new DateTime('2023-02-03T00:00:00Z'));
+		$this->backend->expects(self::once())
+			->method('insertReminder')
+			->with(1337, 42, 'timezone-test', false, self::anything(), false,
+				self::anything(), self::anything(), 'DISPLAY', true,
+				(new DateTime($expectedTime))->getTimestamp(), false);
+
+		$this->reminderService->onCalendarObjectCreate([
+			'calendardata' => <<<ICS
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:timezone-test
+$eventStart
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER:-PT1H
+END:VALARM
+END:VEVENT
+END:VCALENDAR
+ICS,
+			'id' => '42',
+			'calendarid' => '1337',
+			'component' => 'vevent',
+		]);
+	}
+
 	public function testOnCalendarObjectCreateWithEventTimezoneAndCalendarTimezone():void {
 		$objectData = [
 			'calendardata' => self::CALENDAR_DATA_ONE_TIME,
@@ -1061,6 +1120,7 @@ ICS;
 			$this->config,
 			$this->logger,
 			$this->principalConnector,
+			$this->timezoneService,
 		);
 
 		$this->backend->expects($this->once())
